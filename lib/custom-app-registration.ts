@@ -181,7 +181,11 @@ function attachPromptEntriesToBuiltInPreset(app: InstalledCustomApp, prompts: Pr
   if (!builtIn) return 0;
   const prefix = customAppPromptPrefix(app.id);
   const promptIds = new Set(prompts.map(prompt => prompt.identifier));
-  const existingPrompts = (builtIn.prompts ?? []).filter(prompt => (
+  const targetIds = new Set(presets.filter(item => item.builtIn).map(item => item.id));
+  targetIds.add(builtIn.id);
+  const nextPresets = presets.map(builtIn => {
+    if (!targetIds.has(builtIn.id)) return builtIn;
+    const existingPrompts = (builtIn.prompts ?? []).filter(prompt => (
     !prompt.identifier.startsWith(prefix) && !promptIds.has(prompt.identifier)
   ));
   const existingOrder = (builtIn.prompt_order ?? []).filter(entry => (
@@ -199,13 +203,14 @@ function attachPromptEntriesToBuiltInPreset(app: InstalledCustomApp, prompts: Pr
       ...existingOrder.slice(dividerIndex + 1),
     ]
     : [...existingOrder, ...nextOrderEntries];
-  const nextBuiltIn: PresetConfig = {
+  return {
     ...builtIn,
     prompts: [...existingPrompts, ...prompts],
     prompt_order: promptOrder,
     updatedAt: Date.now(),
   };
-  savePresets(presets.map(item => item.id === builtIn.id ? nextBuiltIn : item));
+  });
+  savePresets(nextPresets);
   window.dispatchEvent(new CustomEvent("settings-presets-updated"));
   return prompts.length;
 }

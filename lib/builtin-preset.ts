@@ -30,6 +30,17 @@ export function repairBuiltinChatImmersion(preset: PresetConfig): PresetConfig {
     return { ...preset, prompts };
 }
 
+// Migrate the untouched old order without replacing prompt contents or switches.
+const LEGACY_FACTORY_ORDER = ["chat_immersion_instruction","personaDescription","worldInfoBefore","charDescription","charPersonality","characterRelations","worldInfoAfter","dwellingContext","calendarSchedule","memoryCore","memoryLongTerm","shortTermMemory","chat_tools","group_chat_tools","story_output_format","chat_output_format","chat_blacklist","chat_offline_format","chat_optional_actions","chat_followup","chat_timed_wake","chat_user_timed_wake","chat_idle_reconnect","chat_period_care","chat_voice_format","chat_video_format","moments_post","moments_comment","moments_npc_reaction","moments_npc_reply","moments_reply","moments_optional_actions","group_chat_format","group_voice_call_format","group_video_call_format","group_chat_offline_format","group_chat_optional_actions","group_spectator_context","calendar_plan_generation","diary_entry_generation","xiaohongshu_bilingual_text","xiaohongshu_character_activity","xiaohongshu_user_post_reaction","xiaohongshu_comment_reply","xiaohongshu_mention_reply","adventure_react","add_friend_prompt","checkphone_manifest","checkphone_chat","checkphone_phone","checkphone_shopping","checkphone_assets","checkphone_browser","checkphone_photos","checkphone_messages","checkphone_takeout","checkphone_email","checkphone_douyin","checkphone_telegram","checkphone_steam","checkphone_x","checkphone_youtube","checkphone_bilibili","checkphone_instagram","checkphone_douban","checkphone_notes","checkphone_reading","checkphone_music","checkphone_reddit","checkphone_weibo","checkphone_xiaohongshu","dwelling_layout","dwelling_layout_items","dwelling_item_detail","reading_annotation","reading_discuss","interview_character_answer","checkphone_user_fact_guard","checkphone_bilingual_text"] as const;
+const ORGANIZED_FACTORY_ORDER = ["chat_immersion_instruction","personaDescription","worldInfoBefore","charDescription","charPersonality","characterRelations","worldInfoAfter","dwellingContext","calendarSchedule","memoryCore","memoryLongTerm","shortTermMemory","chat_tools","chat_output_format","chat_blacklist","chat_offline_format","chat_optional_actions","chat_followup","chat_timed_wake","chat_user_timed_wake","chat_idle_reconnect","chat_period_care","chat_voice_format","chat_video_format","group_chat_tools","group_chat_format","group_voice_call_format","group_video_call_format","group_chat_offline_format","group_chat_optional_actions","group_spectator_context","story_output_format","moments_post","moments_comment","moments_npc_reaction","moments_npc_reply","moments_reply","moments_optional_actions","calendar_plan_generation","diary_entry_generation","xiaohongshu_bilingual_text","xiaohongshu_character_activity","xiaohongshu_user_post_reaction","xiaohongshu_comment_reply","xiaohongshu_mention_reply","adventure_react","add_friend_prompt","checkphone_manifest","checkphone_chat","checkphone_phone","checkphone_shopping","checkphone_assets","checkphone_browser","checkphone_photos","checkphone_messages","checkphone_takeout","checkphone_email","checkphone_douyin","checkphone_telegram","checkphone_steam","checkphone_x","checkphone_youtube","checkphone_bilibili","checkphone_instagram","checkphone_douban","checkphone_notes","checkphone_reading","checkphone_music","checkphone_reddit","checkphone_weibo","checkphone_xiaohongshu","checkphone_user_fact_guard","checkphone_bilingual_text","dwelling_layout","dwelling_layout_items","dwelling_item_detail","reading_annotation","reading_discuss","interview_character_answer"] as const;
+export function organizeLegacyBuiltinPreset(preset: PresetConfig): PresetConfig {
+    const rows = preset.prompt_order;
+    if (!preset.builtIn || !rows || rows.length !== LEGACY_FACTORY_ORDER.length
+        || !rows.every((row, i) => row.identifier === LEGACY_FACTORY_ORDER[i])) return preset;
+    const byId = new Map(rows.map(row => [row.identifier, row]));
+    return {...preset, prompt_order: ORGANIZED_FACTORY_ORDER.map(id => byId.get(id)!)};
+}
+
 export function createBuiltinPreset(): PresetConfig {
     const now = Date.now();
     return {
@@ -51,7 +62,7 @@ export function createBuiltinPreset(): PresetConfig {
         story_summary_tag: "summary",
 
         prompt_order: [
-            // ── System prompt area (before chatHistory) ──
+            // 人物资料与背景（历史消息之前）
             { identifier: "chat_immersion_instruction", enabled: true },
             { identifier: "personaDescription", enabled: true },
             { identifier: "worldInfoBefore", enabled: true },
@@ -64,13 +75,11 @@ export function createBuiltinPreset(): PresetConfig {
             { identifier: "memoryCore", enabled: true },
             { identifier: "memoryLongTerm", enabled: true },
 
-            // ── Divider ──
+            // 短期记忆及历史消息分界
             { identifier: "shortTermMemory", enabled: true },
 
-            // ── Feature entries (after chatHistory) ──
+            // 私聊
             { identifier: "chat_tools", enabled: true },
-            { identifier: "group_chat_tools", enabled: true },
-            { identifier: "story_output_format", enabled: true },
             { identifier: "chat_output_format", enabled: true },
             { identifier: "chat_blacklist", enabled: true },
             { identifier: "chat_offline_format", enabled: true },
@@ -82,27 +91,43 @@ export function createBuiltinPreset(): PresetConfig {
             { identifier: "chat_period_care", enabled: true },
             { identifier: "chat_voice_format", enabled: true },
             { identifier: "chat_video_format", enabled: true },
-            { identifier: "moments_post", enabled: true },
-            { identifier: "moments_comment", enabled: true },
-            { identifier: "moments_npc_reaction", enabled: true },
-            { identifier: "moments_npc_reply", enabled: true },
-            { identifier: "moments_reply", enabled: true },
-            { identifier: "moments_optional_actions", enabled: true },
+
+            // 群聊
+            { identifier: "group_chat_tools", enabled: true },
             { identifier: "group_chat_format", enabled: true },
             { identifier: "group_voice_call_format", enabled: true },
             { identifier: "group_video_call_format", enabled: true },
             { identifier: "group_chat_offline_format", enabled: true },
             { identifier: "group_chat_optional_actions", enabled: true },
             { identifier: "group_spectator_context", enabled: true },
+
+            // 剧情
+            { identifier: "story_output_format", enabled: true },
+
+            // 朋友圈
+            { identifier: "moments_post", enabled: true },
+            { identifier: "moments_comment", enabled: true },
+            { identifier: "moments_npc_reaction", enabled: true },
+            { identifier: "moments_npc_reply", enabled: true },
+            { identifier: "moments_reply", enabled: true },
+            { identifier: "moments_optional_actions", enabled: true },
+
+            // 日历及手记
             { identifier: "calendar_plan_generation", enabled: true },
             { identifier: "diary_entry_generation", enabled: true },
+
+            // 小红书
             { identifier: "xiaohongshu_bilingual_text", enabled: true },
             { identifier: "xiaohongshu_character_activity", enabled: true },
             { identifier: "xiaohongshu_user_post_reaction", enabled: true },
             { identifier: "xiaohongshu_comment_reply", enabled: true },
             { identifier: "xiaohongshu_mention_reply", enabled: true },
+
+            // 交友及冒险
             { identifier: "adventure_react", enabled: true },
             { identifier: "add_friend_prompt", enabled: true },
+
+            // 查手机
             { identifier: "checkphone_manifest", enabled: true },
             { identifier: "checkphone_chat", enabled: true },
             { identifier: "checkphone_phone", enabled: true },
@@ -127,14 +152,20 @@ export function createBuiltinPreset(): PresetConfig {
             { identifier: "checkphone_reddit", enabled: true },
             { identifier: "checkphone_weibo", enabled: true },
             { identifier: "checkphone_xiaohongshu", enabled: true },
+            { identifier: "checkphone_user_fact_guard", enabled: true },
+            { identifier: "checkphone_bilingual_text", enabled: true },
+
+            // 栖所
             { identifier: "dwelling_layout", enabled: true },
             { identifier: "dwelling_layout_items", enabled: true },
             { identifier: "dwelling_item_detail", enabled: true },
+
+            // 阅读
             { identifier: "reading_annotation", enabled: true },
             { identifier: "reading_discuss", enabled: true },
+
+            // 访谈
             { identifier: "interview_character_answer", enabled: true },
-            { identifier: "checkphone_user_fact_guard", enabled: true },
-            { identifier: "checkphone_bilingual_text", enabled: true },
         ],
 
         prompts: [

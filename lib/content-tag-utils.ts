@@ -76,7 +76,11 @@ export const CONTENT_SCOPE_TAG_GROUPS: TagGroupProfile[] = [
         id: "universal",
         label: "通用",
         tags: [],
-        minors: [{ id: "universal_common", label: "通用", tags: [] }],
+        minors: [
+            { id: "universal_common", label: "通用", tags: [] },
+            { id: "universal_text", label: "文字互动", tags: ["text"] },
+            { id: "universal_offline", label: "线下互动", tags: ["offline"] },
+        ],
     },
     {
         id: "chat",
@@ -188,7 +192,7 @@ export const CONTENT_SCOPE_TAG_GROUPS: TagGroupProfile[] = [
 export const CONTENT_SCOPE_TAG_PROFILES: TagProfile[] = [
     ...CONTENT_SCOPE_TAG_GROUPS.flatMap((group) => group.minors.map((minor) => ({
         id: minor.id,
-        label: minor.tags.length === 0 ? "通用（所有功能）" : `${group.label}${minor.tags.length > 1 ? ` · ${minor.label}` : ""}`,
+        label: minor.tags.length === 0 ? "通用（所有功能）" : `${group.label}${minor.tags.length > 1 || group.id === "universal" ? ` · ${minor.label}` : ""}`,
         tags: minor.tags,
     }))),
 ];

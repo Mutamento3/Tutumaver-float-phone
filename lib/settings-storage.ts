@@ -20,7 +20,8 @@ import type {
     PromptOrderEntry,
 } from "./settings-types";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { createBuiltinPreset, BUILTIN_PRESET_VERSION, repairBuiltinChatImmersion } from "./builtin-preset";
+import { createBuiltinPreset, BUILTIN_PRESET_VERSION, repairBuiltinChatImmersion, organizeLegacyBuiltinPreset } from "./builtin-preset";
+import { createLabBuiltinV2, LAB_BUILTIN_V2_ID } from "./lab-builtin-v2";
 import {
     NOVELAI_DEFAULT_MODEL,
     NOVELAI_DEFAULT_NOISE_SCHEDULE,
@@ -207,26 +208,44 @@ export function loadPresets(characterId?:string): PresetConfig[] {
     if (typeof window === "undefined") return [];
     try {
         const cachedPresets = readPresetsCache();
-        const presets: PresetConfig[] = cachedPresets.map(stripDeprecatedPresetFields).map(stripRemovedBuiltinFeaturePrompts).map(repairBuiltinChatImmersion);
+        const presets: PresetConfig[] = cachedPresets.map(stripDeprecatedPresetFields).map(stripRemovedBuiltinFeaturePrompts).map(p => p.id === LAB_BUILTIN_V2_ID ? p : repairBuiltinChatImmersion(p));
         let shouldPersistCleanup = JSON.stringify(cachedPresets) !== JSON.stringify(presets);
 
-        // Ensure built-in preset exists and is up-to-date
-        const existingBuiltin = presets.find(p => p.builtIn);
+        // Preserve the original default, legacy binding ID and user-edited order.
+        let existingBuiltin = presets.find(p => p.builtIn && p.id !== LAB_BUILTIN_V2_ID);
         if (!existingBuiltin) {
-            const builtin = createBuiltinPreset();
-            presets.unshift(builtin);
-            savePresets(presets);
-            shouldPersistCleanup = false;
+            existingBuiltin = createBuiltinPreset();
+            presets.unshift(existingBuiltin);
+            shouldPersistCleanup = true;
         } else if ((existingBuiltin.builtInVersion ?? 0) < BUILTIN_PRESET_VERSION) {
             const fresh = preserveCustomAppPresetPrompts(createBuiltinPreset(), existingBuiltin);
             fresh.id = existingBuiltin.id;
-            const idx = presets.indexOf(existingBuiltin);
-            presets[idx] = fresh;
-            savePresets(presets);
-            shouldPersistCleanup = false;
-        } else if (shouldPersistCleanup) {
-            savePresets(presets);
+            presets[presets.indexOf(existingBuiltin)] = fresh;
+            existingBuiltin = fresh;
+            shouldPersistCleanup = true;
+        } else {
+            const organized = organizeLegacyBuiltinPreset(existingBuiltin);
+            if (organized !== existingBuiltin) {
+                presets[presets.indexOf(existingBuiltin)] = organized;
+                existingBuiltin = organized;
+                shouldPersistCleanup = true;
+            }
         }
+
+        // The optional preset has a separate ID and does not change any binding.
+        // Install only if absent; never replace a saved 2.0 copy or its custom entries.
+        const oldIndex = presets.indexOf(existingBuiltin);
+        const labIndex = presets.findIndex(p => p.id === LAB_BUILTIN_V2_ID);
+        if (labIndex < 0) {
+            presets.splice(oldIndex + 1, 0, preserveCustomAppPresetPrompts(createLabBuiltinV2(), existingBuiltin));
+            shouldPersistCleanup = true;
+        } else if (labIndex < oldIndex) {
+            // Keep the original built-in first for legacy fallback consumers.
+            const [lab] = presets.splice(labIndex, 1);
+            presets.splice(presets.indexOf(existingBuiltin) + 1, 0, lab);
+            shouldPersistCleanup = true;
+        }
+        if (shouldPersistCleanup) savePresets(presets);
 
         return characterId ? presets.map(preset=>applyPresetModuleOverrides(preset,loadBindingConfig(),characterId)) : presets;
     } catch {
@@ -234,14 +253,16 @@ export function loadPresets(characterId?:string): PresetConfig[] {
     }
 }
 
-/** Reset the built-in preset to factory defaults. */
-export function resetBuiltinPreset(): void {
+/** Reset only the explicitly selected built-in; no argument keeps the legacy behavior. */
+export function resetBuiltinPreset(presetId?: string): void {
     const presets = loadPresets();
-    const idx = presets.findIndex(p => p.builtIn);
+    const idx = presets.findIndex(p => p.builtIn && (presetId ? p.id === presetId : p.id !== LAB_BUILTIN_V2_ID));
+    if (presetId && idx < 0) return;
     const previous = idx >= 0 ? presets[idx] : null;
-    const fresh = preserveCustomAppPresetPrompts(createBuiltinPreset(), previous);
+    const factory = previous?.id === LAB_BUILTIN_V2_ID ? createLabBuiltinV2 : createBuiltinPreset;
+    const fresh = preserveCustomAppPresetPrompts(factory(), previous);
     if (idx >= 0) {
-        fresh.id = presets[idx].id; // preserve ID to avoid binding breakage
+        fresh.id = presets[idx].id;
         presets[idx] = fresh;
     } else {
         presets.unshift(fresh);
