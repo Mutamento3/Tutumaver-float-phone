@@ -4788,18 +4788,33 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     };
 
     const handleRetry = async (msgId: string) => {
-        const msgIndex = messages.findIndex(m => m.id === msgId);
-        if (msgIndex === -1 || messages[msgIndex].role !== "assistant") return;
+        if (activeGenerationRuns.has(session.id)) {
+            showChatToast("当前正在生成，请稍候");
+            return;
+        }
+        const stored = loadChatMessages(session.id);
+        const msgIndex = stored.findIndex(m => m.id === msgId);
+        if (msgIndex === -1 || stored[msgIndex].role !== "assistant") return;
 
-        const contextMessages = messages.slice(0, msgIndex);
-
-        // Delete this message and everything after it
-        deleteChatMessagesFrom(msgId);
-        setMessages(prev => prev.slice(0, msgIndex));
-        setActiveMessageId(null);
-
-        // Cancel any pending follow-up for this session
+        closeContextMenu();
         cancelFollowUp(session.id);
+        deleteChatMessagesFrom(msgId);
+        const contextMessages = loadChatMessages(session.id);
+
+        stopLoadMoreAnchorTracking();
+        loadMoreScrollRestoreRef.current = null;
+        loadingMoreRef.current = false;
+        pendingSearchJumpRef.current = null;
+        initialScrollVersionRef.current += 1;
+        needsInitialScrollRef.current = true;
+        prevMsgCountRef.current = 0;
+        const startIndex = isReverseActive() ? Math.max(0, contextMessages.length - 50)
+            : callSafeWindowStart(contextMessages, Math.max(0, contextMessages.length - INITIAL_LOAD));
+        const visible = contextMessages.slice(startIndex);
+        visibleMessagesRef.current = visible;
+        hasMoreRef.current = startIndex > 0;
+        setHasMore(startIndex > 0);
+        setMessages(visible);
 
         await runManagedGeneration({
             history: contextMessages,

@@ -1,3 +1,4 @@
+import { parseGeneratedBatchObject, isRecoveredGenerationBatch } from "./generated-batch-json";
 import { prepareCharacterMemory } from "./character-memory-context";
 import {lysnCalendarContext} from "./lysn-calendar-context";
 import { photoStoryReplyContext } from "./photo-story-data";
@@ -25,9 +26,9 @@ export type GeneratedLysn = {
   mediaIntent?: "selfie" | "portrait" | "group" | "food" | "scenery" | "object" | "pet" | "other";
 };
 function parseJson(raw: string): Record<string, unknown> {
-  const start = raw.indexOf("{"); const end = raw.lastIndexOf("}");
-  if (start < 0 || end < start) throw new Error("Lysn 没有返回有效消息，请重试。");
-  return JSON.parse(raw.slice(start, end + 1)) as Record<string, unknown>;
+  const parsed=parseGeneratedBatchObject(raw, ["messages"], ["publish","mediaReason"]);
+  if(!parsed || (isRecoveredGenerationBatch(parsed) && typeof parsed.publish !== "boolean"))throw Error("Lysn 没有返回可读取的消息和发送决定，旧记录仍保留。");
+  return parsed;
 }
 const asText = (value: unknown) => typeof value === "string" ? value.trim() : "";
 const claimsPhotoSent = (value: string) => /(?:发了|发给|这张|给你看|看看这张|发(?:一张|张|个)?(?:照|图)|照片(?:是|里|给你)|보냈|보내줄|사진.*(?:보여|보내)|here.*(?:photo|pic))/i.test(value);
@@ -43,6 +44,7 @@ export async function generateLysn(characterId: string, history: LysnMessage[], 
   const worldBooks = (slot.worldBookIds || []).map(id => loadWorldBooks().find(x => x.id === id)).filter(Boolean) as WorldBookConfig[];
   const regexes = (slot.regexIds || []).map(id => loadRegexes().find(x => x.id === id)).filter(Boolean) as RegexConfig[];
   const lysnState = loadLysn();
+  if ((mode === "new" || mode === "reply") && (!lysnState.subscribedIds.includes(characterId) || !lysnCalendarContext(characterId).canSend)) return [];
   const room = lysnState.rooms[characterId];
   const testMode = lysnState.settings.testMode === true;
   const stickers = (room?.stickerPacks || []).flatMap(p => p.stickers).filter(s => s.name.trim() && s.imageUrl);
@@ -104,7 +106,7 @@ export async function generateLysn(characterId: string, history: LysnMessage[], 
   const requestOptions = { operation:({opening:"订阅开场白",birthday:"生日祝福",reply:"收到粉丝消息后",new:"频道新消息"} as Record<string,string>)[mode]||mode, appId: "lysn", translationCharacterId: characterId, appTags: ["lysn", "bubble"], skipOutputRegex: true, skipWorldline: Boolean(historicalDate)||mode==="birthday" };
   let raw = await sendLLMRequest(api, preset, messages, regexes, requestMeta, requestOptions);
   let data = parseJson(raw);
-  const initialRows = Array.isArray(data.messages) ? data.messages as Record<string, unknown>[] : [];
+  const initialRows = Array.isArray(data.messages) ? data.messages.filter((row): row is Record<string, unknown> => Boolean(row && typeof row === "object" && !Array.isArray(row))) : [];
   const initialPhotoRows = initialRows.filter(row => ["photo", "image", "picture", "照片", "图片", "사진"].includes(asText(row.kind).toLowerCase()));
   const missingPhotoTest = photoTest && !initialPhotoRows.length;
   const missingVoiceTest = voiceTest && !initialRows.some(row => asText(row.kind) === "voice");

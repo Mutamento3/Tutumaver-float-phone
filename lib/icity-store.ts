@@ -21,7 +21,8 @@ const KEY='ai_phone_icity_v1';registerKvMigration(KEY);
 export const CITY_EVENT='icity-updated';
 export const cityId=()=>globalThis.crypto?.randomUUID?.()||`city_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 export const personalBook=(id:string)=>`personal:${id}`;
-export function saveCity(s:CityState){let previous:CityState|null=null;try{previous=JSON.parse(kvGet(KEY)||'null');}catch{}const before=new Set((previous?.entries||[]).map(e=>e.id));kvSet(KEY,JSON.stringify(s));for(const e of s.entries.filter(e=>!before.has(e.id))){const members=s.books.find(b=>b.id===e.book)?.members||[];queueNativeMemoryUpdate([e.author,...members],'diary');}if(typeof window!=='undefined')window.dispatchEvent(new Event(CITY_EVENT));}
+function syncCityPersonalBookNames(s:CityState){let changed=false;for(const b of s.books){if(b.kind!=='personal'||(b as CityBook & {customName?:boolean}).customName)continue;const a=s.accounts.find(a=>a.id===b.owner);if(!a)continue;const name=`${a.name}的日记本`;if(b.name!==name){b.name=name;changed=true;}}return changed;}
+export function saveCity(s:CityState){syncCityPersonalBookNames(s);let previous:CityState|null=null;try{previous=JSON.parse(kvGet(KEY)||'null');}catch{}const before=new Set((previous?.entries||[]).map(e=>e.id));kvSet(KEY,JSON.stringify(s));for(const e of s.entries.filter(e=>!before.has(e.id))){const members=s.books.find(b=>b.id===e.book)?.members||[];queueNativeMemoryUpdate([e.author,...members],'diary');}if(typeof window!=='undefined')window.dispatchEvent(new Event(CITY_EVENT));}
 export function loadCity():CityState{
  let s:CityState;try{s=JSON.parse(kvGet(KEY)||'null');}catch{s=null as unknown as CityState;}
  if(!s||s.schema!==1)s={schema:1,theme:'day',accounts:[],books:[],entries:[],meta:{},friends:[],requests:[],comments:[],likes:{},notices:[]};
@@ -45,6 +46,7 @@ export function loadCity():CityState{
  // Old entries always migrate privately; changing defaults never republishes old entries.
  for(const e of loadDiaryEntries())if(!s.meta[e.id]){s.meta[e.id]={book:personalBook(e.characterId),visibility:s.migrated?(s.accounts.find(a=>a.id===e.characterId)?.defaultVisibility||'private'):'private',selected:[]};changed=true;}
  if(!s.migrated){s.migrated=true;changed=true;}
+ if(syncCityPersonalBookNames(s))changed=true;
  if(changed)saveCity(s);return s;
 }
 export function cityEntries(s:CityState):CityEntry[]{return [...s.entries,...loadDiaryEntries().map(e=>({id:e.id,author:e.characterId,book:s.meta[e.id]?.book||personalBook(e.characterId),text:e.body,title:e.title,createdAt:e.createdAt,visibility:s.meta[e.id]?.visibility||'private' as Visibility,selected:s.meta[e.id]?.selected||[],translation:e.translation?.body,photos:s.meta[e.id]?.photos,location:s.meta[e.id]?.location,legacy:true}))].sort((a,b)=>b.createdAt.localeCompare(a.createdAt));}

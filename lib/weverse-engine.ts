@@ -1,3 +1,4 @@
+import { parseGeneratedBatchObject } from "./generated-batch-json";
 import {contentQuantity,quantityPrompt} from "./content-quantity";
 import { liveInteractionHints } from "./live-interaction-hints";
 import {contentPrompt} from './content-prompt-settings';
@@ -106,7 +107,8 @@ type ResolvedGeneration = {
   userName: string;
 };
 
-function extractJsonObject(raw: string): Record<string, unknown> | null {
+function extractJsonObject(raw: string, batchKeys?: readonly string[]): Record<string, unknown> | null {
+  if (batchKeys) return parseGeneratedBatchObject(raw, batchKeys);
   const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
   const start = trimmed.indexOf("{");
   const end = trimmed.lastIndexOf("}");
@@ -132,8 +134,7 @@ async function resolveCharacterGeneration(characterId: string, community: Wevers
 
   const bindings = loadBindingConfig();
   const slot = resolveBinding(bindings, character.id, "weverse");
-  const apiConfig = loadApiConfigs().find((item) => item.id === slot.apiConfigId) ?? loadApiConfigs()[0];
-  if (!apiConfig) throw new ChatEngineError(`未给 ${character.name} 配置可用 API。`);
+  const apiConfig = resolveWeverseTextApi(slot.apiConfigId);
 
   const presets = loadPresets(character.id);
   let preset = slot.presetId ? presets.find((item) => item.id === slot.presetId) ?? null : null;
@@ -338,18 +339,48 @@ function officialMediaContext(community: WeverseCommunity): string {
   return rows.length ? `当前 Official Media Pool 可用素材：\n${rows.join("\n")}` : "当前 Official Media Pool 暂无可描述素材。";
 }
 
+/** Resolve the configured text API without silently billing an unrelated provider. */
+function resolveWeverseTextApi(apiConfigId?: string): ApiConfig {
+  const configs = loadApiConfigs();
+  if (apiConfigId) {
+    const selected = configs.find(item => item.id === apiConfigId);
+    if (!selected) throw new ChatEngineError("Weverse 当前绑定的文字 API 已不存在，请在配置绑定里重新选择。");
+    if (!selected.apiKey?.trim()) throw new ChatEngineError(`Weverse 当前绑定的文字 API「${selected.name || selected.provider}」未填写 Key，请在设置中补齐或重新绑定。`);
+    return selected;
+  }
+  const available = configs.find(item => item.apiKey?.trim());
+  if (!available) throw new ChatEngineError("Weverse 尚未配置可用的文字 API，请在配置绑定中选择已填写 Key 的配置。");
+  return available;
+}
+
 async function resolveCommunityApi(community: WeverseCommunity): Promise<{ apiConfig: ApiConfig; preset: PresetConfig | null; regexes: RegexConfig[] }> {
   const firstMemberId = community.memberCharacterIds.find(id => !id.startsWith("user:"));
   const bindings = loadBindingConfig();
-  const slot = firstMemberId ? resolveBinding(bindings, firstMemberId, "weverse") : undefined;
-  const apiConfig = loadApiConfigs().find((item) => item.id === slot?.apiConfigId) ?? loadApiConfigs()[0];
-  if (!apiConfig) throw new ChatEngineError("没有可用 API，无法生成社区粉丝内容。");
+  // A User-only community still resolves the Weverse app and global defaults.
+  const slot = resolveBinding(bindings, firstMemberId, "weverse");
+  const apiConfig = resolveWeverseTextApi(slot.apiConfigId);
   const presets = loadPresets(firstMemberId);
   let preset = slot?.presetId ? presets.find((item) => item.id === slot.presetId) ?? null : null;
   if (!preset) preset = presets.find((item) => item.builtIn) ?? null;
   const allRegexes = loadRegexes();
   const regexes = (slot?.regexIds || []).map((id) => allRegexes.find((item) => item.id === id)).filter(Boolean) as RegexConfig[];
   return { apiConfig, preset, regexes };
+}
+
+function parseWeverseOfficialObject(raw: string): Record<string, unknown> {
+  // A single post/notice is atomic: accept a complete object after a reasoning
+  // wrapper or fenced/prefixed response, never reconstruct an incomplete body.
+  const parsed = parseGeneratedBatchObject(raw, []);
+  if (!parsed) throw new ChatEngineError("Weverse 官号返回的 JSON 不完整或格式错误，请重试。");
+  return parsed;
+}
+
+function readOfficialString(parsed: Record<string, unknown>, ...keys: string[]): string {
+  for (const key of keys) {
+    const value = parsed[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
 }
 
 export async function generateWeverseOfficialPost(
@@ -389,12 +420,12 @@ export async function generateWeverseOfficialPost(
     { characterName: `Weverse Official:${community.name}` },
     { operation: "generateWeverseOfficialPost", appId: "weverse", appTags: ["weverse", "official-post"], skipOutputRegex: true, skipWorldline: options?.historical === true },
   );
-  const parsed = extractJsonObject(raw);
-  const original = String(parsed?.original ?? "").trim();
-  const translated = String(parsed?.translated ?? original).trim() || original;
-  const photoDescription = String(parsed?.photoDescription ?? "").trim();
-  const mediaIntent = parseMediaIntent(parsed?.mediaIntent);
-  const preferredPhotoId = String(parsed?.preferredPhotoId ?? "").trim();
+  const parsed = parseWeverseOfficialObject(raw);
+  const original = readOfficialString(parsed, "original", "originalBody", "body", "content", "text");
+  const translated = readOfficialString(parsed, "translated", "translatedBody", "bodyZh", "contentZh", "translation") || original;
+  const photoDescription = readOfficialString(parsed, "photoDescription");
+  const mediaIntent = parseMediaIntent(parsed.mediaIntent);
+  const preferredPhotoId = readOfficialString(parsed, "preferredPhotoId");
   if (!original && !translated) throw new ChatEngineError("这次没有生成有效 Official 内容，请重试。");
   return {
     original: original || translated,
@@ -435,16 +466,16 @@ export async function generateWeverseOfficialNotice(
     { role: "user", content: "现在生成一条正式 Weverse Notice。" },
   ];
   const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse Notice:${community.name}` }, { operation: "generateWeverseOfficialNotice", appId: "weverse", appTags: ["weverse", "official-notice"], skipOutputRegex: true, skipWorldline: options?.historical === true });
-  const parsed = extractJsonObject(raw);
-  const title = String(parsed?.title ?? "").trim();
-  const original = String(parsed?.original ?? "").trim();
-  const translated = String(parsed?.translated ?? original).trim() || original;
-  const photoDescription = String(parsed?.photoDescription ?? "").trim();
-  const mediaIntent = parseMediaIntent(parsed?.mediaIntent);
-  const preferredPhotoId = String(parsed?.preferredPhotoId ?? "").trim();
-  if (!title || (!original && !translated)) throw new ChatEngineError("这次没有生成有效 Notice，请重试。");
-  const originalTitle = String(parsed?.originalTitle || title);
-  const translatedTitle = String(parsed?.translatedTitle || "").trim() || (await translateContentTexts([originalTitle], "weverse", undefined, resolved.apiConfig))[0];
+  const parsed = parseWeverseOfficialObject(raw);
+  const original = readOfficialString(parsed, "original", "originalBody", "body", "content", "text");
+  const translated = readOfficialString(parsed, "translated", "translatedBody", "bodyZh", "contentZh", "translation") || original;
+  const photoDescription = readOfficialString(parsed, "photoDescription");
+  const mediaIntent = parseMediaIntent(parsed.mediaIntent);
+  const preferredPhotoId = readOfficialString(parsed, "preferredPhotoId");
+  const givenTitleTranslation = readOfficialString(parsed, "translatedTitle", "titleZh");
+  const originalTitle = readOfficialString(parsed, "originalTitle", "title") || givenTitleTranslation;
+  if (!originalTitle || (!original && !translated)) throw new ChatEngineError("Weverse 公告返回缺少标题或正文，请重试。");
+  const translatedTitle = givenTitleTranslation || (/^[\u3400-\u9fff\p{P}\p{N}\p{Z}\p{S}\s]*$/u.test(originalTitle) ? originalTitle : (await translateContentTexts([originalTitle], "weverse", undefined, resolved.apiConfig).catch(() => [originalTitle]))[0] || originalTitle);
   return { title: translatedTitle, originalTitle, translatedTitle, original: original || translated, translated: translated || original, photoDescription: photoDescription || undefined, mediaIntent: photoDescription ? mediaIntent || "official" : undefined, preferredPhotoId: preferredPhotoId && (community.officialMediaPhotoIds || []).includes(preferredPhotoId) ? preferredPhotoId : undefined };
 }
 
@@ -469,18 +500,21 @@ function fanLanguageRules(preset: WeverseSettings["fanLanguagePreset"] = "korean
 
 function normalizeBilingualItems(value: unknown): Array<{ displayName: string; original: string; translated: string; replyToId?: string; replyToIndex?: number }> {
   if (!Array.isArray(value)) return [];
-  return value.flatMap((raw) => {
+  const retained = new Map<number,number>();
+  return value.flatMap((raw,index) => {
     if (!raw || typeof raw !== "object") return [];
     const item = raw as Record<string, unknown>;
     const original = String(item.original ?? item.body ?? "").trim();
     const translated = String(item.translated ?? original).trim() || original;
     if (!original && !translated) return [];
+    const prior = typeof item.replyToIndex === "number" && Number.isInteger(item.replyToIndex) ? retained.get(item.replyToIndex) : undefined;
+    retained.set(index,retained.size);
     return [{
       displayName: String(item.displayName ?? "익명팬").trim() || "익명팬",
       original: original || translated,
       translated: translated || original,
       replyToId: String(item.replyToId ?? "").trim() || undefined,
-      replyToIndex: Number.isInteger(Number(item.replyToIndex)) && Number(item.replyToIndex) >= 0 ? Number(item.replyToIndex) : undefined,
+      replyToIndex: prior,
     }];
   });
 }
@@ -538,7 +572,8 @@ export async function generateWeverseFanBatch(
     { role: "user", content: targetPost ? "给这条帖子追加一批自然的粉丝评论。" : "生成这一轮自然的粉丝社区内容。" },
   ];
   const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse:${community.name}` }, { operation: "generateWeverseFanBatch",  appId: "weverse", appTags: ["weverse", "fan"], skipOutputRegex: true, skipWorldline: options?.historical === true });
-  const parsed = extractJsonObject(raw);
+  const parsed = extractJsonObject(raw, ["posts","comments"]);
+  if (!parsed) throw new ChatEngineError("本次没有可读取的有效内容，原记录已保留。");
   const fanPosts = normalizeBilingualItems(parsed?.posts).slice(0, counts.maxPosts).map(({ displayName, original, translated }) => ({ displayName, original, translated }));
   const allowedReplyIds = new Set(targetPost?.comments.map((comment) => comment.id) || []);
   const fanRepliesAllowed = !targetPost || (targetPost.authorType !== "artist" && targetPost.authorType !== "official");

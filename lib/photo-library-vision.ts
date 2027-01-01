@@ -1,3 +1,4 @@
+import { parseGeneratedBatchObject, isRecoveredGenerationBatch } from "./generated-batch-json";
 import { getChatImageFromIndexedDB } from "./chat-asset-storage";
 import { sendLLMRequest } from "./chat-engine";
 import type { LLMContentPart, LLMMessage } from "./llm-prompt-assembler";
@@ -66,39 +67,37 @@ function normalizeTags(raw: unknown): string[] {
     .slice(0, 24);
 }
 
-function parseJsonArray(text: string): unknown[] {
-  const stripped = text
-    .replace(/^\s*```(?:json)?/i, "")
-    .replace(/```\s*$/i, "")
-    .trim();
-  try {
-    const parsed = JSON.parse(stripped);
-    if (Array.isArray(parsed)) return parsed;
-    if (parsed && typeof parsed === "object" && Array.isArray((parsed as { results?: unknown }).results)) {
-      return (parsed as { results: unknown[] }).results;
-    }
-  } catch {
-    const start = stripped.indexOf("[");
-    const end = stripped.lastIndexOf("]");
-    if (start >= 0 && end > start) {
-      try {
-        const parsed = JSON.parse(stripped.slice(start, end + 1));
-        if (Array.isArray(parsed)) return parsed;
-      } catch { /* ignore */ }
-    }
-  }
-  throw new Error("识图结果不是有效 JSON");
+function parseResults(raw: string, records: PhotoRecord[]): PhotoVisionResult[] {
+  const source = raw.trim().replace(/^<think>[\s\S]*?<\/think>/i, "").trim();
+  const start = source.search(/[\[{]/);
+  if (start < 0) return [];
+  const body = source.slice(start);
+  const framed = body.startsWith("[") ? '{"results":' + body.trimEnd().replace(/\s*```$/, "") + "}" : body;
+  const parsed = parseGeneratedBatchObject(framed, ["results"]);
+  if (!Array.isArray(parsed?.results)) return [];
+  const rows: unknown[] = parsed.results;
+  // Only complete legacy batches with no identifiers can use positional matching.
+  const legacy = !isRecoveredGenerationBatch(parsed) && rows.length === records.length &&
+    rows.every(row => row && typeof row === "object" && !Array.isArray(row) && !("photoId" in row));
+  return records.flatMap(({ id }, index) => {
+    const matches = legacy ? [rows[index]] : rows.filter(row =>
+      row && typeof row === "object" && "photoId" in row && row.photoId === id);
+    if (matches.length !== 1) return [];
+    const item = normalizeResult(matches[0], id);
+    return item.summary || item.subject || item.appearance || item.tags?.length ||
+      item.people?.some(p => p.position || Object.values(p.appearance ?? {}).some(Boolean)) ? [item] : [];
+  });
 }
 
 function normalizeResult(raw: unknown, fallbackPhotoId: string): PhotoVisionResult {
   const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
   return {
-    photoId: clean(item.photoId, 180) || fallbackPhotoId,
+    photoId: fallbackPhotoId,
     summary: clean(item.summary, 800),
     subject: clean(item.subject, 160),
     appearance: normalizeAppearance(item.appearance),
-    people: normalizePeople(item.people),
-    tags: normalizeTags(item.tags),
+    people: Array.isArray(item.people) ? normalizePeople(item.people) : undefined,
+    tags: Array.isArray(item.tags) ? normalizeTags(item.tags) : undefined,
   };
 }
 
@@ -143,8 +142,7 @@ async function analyzeBatch(records: PhotoRecord[], signal?: AbortSignal): Promi
     appTags: ["photos", "vision"],
     signal,
   });
-  const parsed = parseJsonArray(raw);
-  return records.map((record, index) => normalizeResult(parsed[index], record.id));
+  return parseResults(raw, records);
 }
 
 function mergeAiResult(record: PhotoRecord, result: PhotoVisionResult): Partial<PhotoRecord> {
@@ -153,21 +151,42 @@ function mergeAiResult(record: PhotoRecord, result: PhotoVisionResult): Partial<
     visionStatus: "done",
     visionError: undefined,
   };
-  if (!manual.has("visionSummary")) patch.visionSummary = result.summary;
-  if (!manual.has("subject")) patch.subject = result.subject;
-  if (!manual.has("appearance")) patch.appearance = result.appearance;
-  if (!manual.has("people")) {
+  if (result.summary && !manual.has("visionSummary")) patch.visionSummary = result.summary;
+  if (result.subject && !manual.has("subject")) patch.subject = result.subject;
+  if (result.appearance && !manual.has("appearance")) patch.appearance = result.appearance;
+  if (result.people && !manual.has("people")) {
     // 保留用户已经做过的人物槽位→角色映射，只刷新视觉内容。
     const mapped = new Map((record.people ?? []).map((person) => [person.id, person.mappedCharacterId]));
     patch.people = (result.people ?? []).map((person) => ({ ...person, mappedCharacterId: mapped.get(person.id) }));
   }
-  if (!manual.has("visionTags")) patch.visionTags = result.tags;
+  if (result.tags && !manual.has("visionTags")) patch.visionTags = result.tags;
   return patch;
 }
 
+// Reserve all selected IDs before reading assets, including later batches.
+// A concurrent retry joins existing work and only submits unclaimed photos.
+const pendingVision=new Map<string,Promise<void>>();
 export async function analyzePhotos(photoIds: string[], options?: { signal?: AbortSignal }): Promise<void> {
-  const uniqueIds = Array.from(new Set(photoIds.filter(Boolean)));
+  const waiting=new Set<Promise<void>>();
+  const fresh:string[]=[];
+  for(const id of new Set(photoIds.filter(Boolean))){
+    const existing=pendingVision.get(id);
+    if(existing)waiting.add(existing);else fresh.push(id);
+  }
+  if(fresh.length){
+    const task=Promise.resolve().then(()=>runVision(fresh,options)).finally(()=>{
+      for(const id of fresh)pendingVision.delete(id);
+    });
+    for(const id of fresh)pendingVision.set(id,task);
+    waiting.add(task);
+  }
+  await Promise.all(waiting);
+}
+
+async function runVision(uniqueIds:string[], options?:{signal?:AbortSignal}){
+
   for (let offset = 0; offset < uniqueIds.length; offset += PHOTO_VISION_BATCH_SIZE) {
+    if(options?.signal?.aborted)return;
     const batchIds = uniqueIds.slice(offset, offset + PHOTO_VISION_BATCH_SIZE);
     const state = loadPhotoLibrary();
     const records = batchIds
@@ -177,20 +196,25 @@ export async function analyzePhotos(photoIds: string[], options?: { signal?: Abo
     records.forEach((record) => updatePhotoRecord(record.id, { visionStatus: "pending", visionError: undefined }));
     try {
       const results = await analyzeBatch(records, options?.signal);
+      if (options?.signal?.aborted) throw new Error("识图已取消");
       for (const record of records) {
-        const latest = loadPhotoLibrary().photos.find((photo) => photo.id === record.id) ?? record;
-        const result = results.find((item) => item.photoId === record.id) ?? results[records.indexOf(record)];
+        const latest = loadPhotoLibrary().photos.find((photo) => photo.id === record.id);
+        if(!latest || latest.assetId!==record.assetId) continue;
+        const result = results.find((item) => item.photoId === record.id);
         updatePhotoRecord(record.id, result ? mergeAiResult(latest, result) : { visionStatus: "failed", visionError: "模型没有返回这张照片的分析" });
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      records.forEach((record) => updatePhotoRecord(record.id, { visionStatus: "failed", visionError: message }));
+      const message = options?.signal?.aborted ? "识图已取消" : error instanceof Error && /^(请先在 API 设置|相册识图使用的 API|无法读取第)/.test(error.message) ? error.message : "识图失败，请检查接口后重试";
+      for(const record of records){
+        if(loadPhotoLibrary().photos.some(p=>p.id===record.id && p.assetId===record.assetId))
+          updatePhotoRecord(record.id,{visionStatus:"failed",visionError:message});
+      }
     }
   }
 }
 
 export function analyzePhotosInBackground(photoIds: string[]): void {
-  void analyzePhotos(photoIds).catch((error) => console.warn("[PhotosVision] background analysis failed", error));
+  void analyzePhotos(photoIds).catch(() => console.warn("[PhotosVision] background analysis failed"));
 }
 
 export function appearanceToText(appearance?: PhotoAppearance): string {

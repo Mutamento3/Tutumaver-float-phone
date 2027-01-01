@@ -5,7 +5,7 @@ import {calendarWallTimeToInstant} from './calendar-time';
 import {getSystemTimeZone} from './character-time';
 export function lysnCalendarContext(id:string, now=Date.now()) {
  const c=loadCharacters().find(c=>c.id===id),zone=c?.timeZone||getSystemTimeZone();
- const rows=loadOwnerCalendarPlans('character',id).flatMap(p=>p.items).map(item=>{const start=calendarWallTimeToInstant(item.date,item.startTime,zone);let end=calendarWallTimeToInstant(item.date,item.endTime||item.startTime,zone);if(end<=start)end+=86400000;return {item,start,end};}).sort((a,b)=>a.start-b.start);
+ const rows=loadOwnerCalendarPlans('character',id).flatMap(p=>p.items).map(item=>{const start=calendarWallTimeToInstant(item.date,item.startTime,zone);let end=start;if(item.endTime&&item.endTime!==item.startTime){const endDate=item.endTime<item.startTime?new Date(Date.parse(item.date+"T00:00:00Z")+86400000).toISOString().slice(0,10):item.date;end=calendarWallTimeToInstant(endDate,item.endTime,zone);}return {item,start,end};}).sort((a,b)=>a.start-b.start);
  const active=rows.filter(r=>r.item.kind!=='milestone'&&r.start<=now&&now<r.end);
  const level=Math.max(1,...active.map(r=>r.item.busyLevel??(r.item.source==='manual'?1:3)));
  const selected=rows.filter(r=>r.start>=now-7*86400000&&r.start<=now+86400000).slice(-24);

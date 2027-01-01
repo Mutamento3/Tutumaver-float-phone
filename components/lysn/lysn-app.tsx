@@ -1,4 +1,5 @@
 "use client";
+import {setVisibleLysnRoom} from "@/lib/lysn-visible-room";
 import { isSupportingCharacter } from "@/lib/character-types";
 import {TextImage} from "@/components/media/text-image";
 
@@ -245,6 +246,24 @@ export function LysnApp({ onClose, onNotice }: { onClose: () => void; onNotice?:
     };
   }, []);
 
+  useEffect(() => {
+    const id = route === "chat" ? selected : null;
+    setVisibleLysnRoom(id);
+    const markVisibleRead = () => {
+      if (!id || document.hidden) return;
+      const next = loadLysn();
+      const last = next.messages.filter(m => m.characterId === id && m.sender === "artist").reduce((at,m) => Math.max(at,m.createdAt), next.readAt[id] || 0);
+      if (last > (next.readAt[id] || 0)) { next.readAt[id] = last; saveLysn(next); }
+    };
+    markVisibleRead();
+    document.addEventListener("visibilitychange", markVisibleRead);
+    window.addEventListener(LYSN_EVENT, markVisibleRead);
+    return () => {
+      setVisibleLysnRoom(null);
+      document.removeEventListener("visibilitychange", markVisibleRead);
+      window.removeEventListener(LYSN_EVENT, markVisibleRead);
+    };
+  }, [route, selected]);
   useEffect(() => {
     if (route === "chat") endRef.current?.scrollIntoView({ block: "end" });
   }, [state.messages.length, route, selected]);

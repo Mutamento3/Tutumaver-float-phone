@@ -1,3 +1,4 @@
+import { isVisibleLysnRoom } from "./lysn-visible-room";
 import { queueNativeMemoryUpdate } from "./native-memory-update";
 import { DEFAULT_LYSN_SOUND } from "./default-notification-sounds";
 import type { PhotoStorySnapshot } from "./photo-story-data";
@@ -103,6 +104,10 @@ export function appendLysn(characterId: string, rows: Omit<LysnMessage, "id" | "
     }
   }
   state.messages.push(...rows.map((row, i) => ({ ...row, id: lysnId(), characterId, createdAt: now + i })));
+  if (isVisibleLysnRoom(characterId)) {
+    const latest = state.messages.filter(m => m.characterId === characterId && m.sender === "artist").reduce((at,m) => Math.max(at,m.createdAt), state.readAt[characterId] || 0);
+    state.readAt[characterId] = latest;
+  }
   saveLysn(state);
   return state;
 }
