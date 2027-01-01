@@ -1961,7 +1961,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                         variant="danger"
                         confirmLabel="确认重置"
                         onConfirm={() => {
-                            resetBuiltinPreset(targetPreset.id);
+                            resetBuiltinPreset();
                             setPresets(loadPresets());
                             setConfirmResetId(null);
                         }}
