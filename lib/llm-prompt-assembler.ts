@@ -1744,6 +1744,7 @@ export interface GroupAssemblerInput {
     groupName?: string;
     memberNames?: string;
     worldBookActivationContext?: string;
+    forceActivatedWorldBookIds?: readonly string[];
     recentBlocks?: RecentBlock[];
     unifiedRecentItems?: UnifiedRecentItem[];
     customStickerNames?: string;
@@ -1976,7 +1977,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
             const bookEngine = new MacroEngine((bookBinderNames.get(wb.id) ?? []).join("、"), resolvedUserName);
             applyTimeContextToMacroEngine(bookEngine, groupTimeContext);
             const activated = (wb.entries || []).filter(entry =>
-                !entry.disable && isWorldBookEntryActivated(entry, activationContext));
+                !entry.disable && (input.forceActivatedWorldBookIds?.includes(wb.id) || isWorldBookEntryActivated(entry, activationContext)));
             activated.filter(e => isWBAtDepthPosition(e)).forEach(entry => {
                 atDepthInjections.push({ entry, engine: bookEngine });
             });
@@ -2047,7 +2048,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
             if (isSharedBook(wb.id)) return;
             (wb.entries || []).forEach(entry => {
                 if (entry.disable) return;
-                if (isWorldBookEntryActivated(entry, activationContext)) {
+                if (input.forceActivatedWorldBookIds?.includes(wb.id) || isWorldBookEntryActivated(entry, activationContext)) {
                     activatedEntries.push(entry);
                 }
             });

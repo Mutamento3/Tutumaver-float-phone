@@ -1360,7 +1360,8 @@ export async function runCustomAppAiClassify(app: InstalledCustomApp, record: Re
   return { label, raw };
 }
 
-export async function generateCustomAppImage(app: InstalledCustomApp, record: Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function generateCustomAppImage(app: InstalledCustomApp, record: Record<string, unknown>, userInitiated = false): Promise<Record<string, unknown>> {
+  if (!userInitiated) throw new Error("请在应用内手动触发生图。");
   const description = cleanText(record.prompt ?? record.description, 4000);
   if (!description) throw new Error("ai.generateImage 需要 prompt。");
   const characterId = cleanText(record.characterId, 160) || undefined;
@@ -1368,6 +1369,7 @@ export async function generateCustomAppImage(app: InstalledCustomApp, record: Re
   const timeoutMs = optionalCustomAppTimeoutMs(record.timeoutMs);
   const result = await withOptionalCustomAppTimeout(timeoutMs, "ai.generateImage", signal => (
     generateImageFromConfiguredApi({
+      userInitiated: true,
       description,
       characterId,
       appId: `custom_app:${app.id}`,
@@ -1923,7 +1925,8 @@ export async function generateCustomAppText(app: InstalledCustomApp, record: Rec
   const existingHistory = appProvidedHistory ?? [];
   const recentLimit = Math.max(1, Math.min(50, Number(record.historyLimit ?? 12) || 12));
   const extraWorldBookIds = activeCustomAppWorldBookIds(app, record);
-  const activeWorlds = readWorldActivations(app.id);
+  const activationId = cleanText(record.activationId, 120);
+  const activeWorlds = readWorldActivations(app.id).filter(item => !activationId || item.id === activationId);
   const worldActivationContext = cleanUnboundedText(record.worldBookActivationContext ?? record.worldContext)
     || activeWorlds.map(item => item.context).filter(Boolean).join("\n");
   const activateAllWorldBooks = record.activateAllWorldBooks === true
@@ -2081,11 +2084,31 @@ export async function generateCustomAppGroupText(app: InstalledCustomApp, record
   ];
   // 纯 APP tags(与单聊路径一致):资料包结构化组装照进,宿主内置条目不命中
   const appTags = buildCustomAppChatTags(app, record);
+  // The existing world.activate permission is app scoped. Only explicitly granted
+  // books may be added or force-activated; never force every member's own book.
+  const activationId = cleanText(record.activationId, 120);
+  const activeWorlds = hasPermission(app, "world.activate")
+    ? readWorldActivations(app.id).filter(item => !activationId || item.id === activationId)
+    : [];
+  const explicitWorldBookIds = hasPermission(app, "world.read") || hasPermission(app, "world.activate")
+    ? cleanStringArray(record.worldBookIds ?? record.worldBookId, 160, 30)
+    : [];
+  const extraWorldBookIds = uniqueStrings([...explicitWorldBookIds, ...activeWorlds.flatMap(item => item.worldBookIds)]);
+  const forceActivatedWorldBookIds = uniqueStrings([
+    ...activeWorlds.filter(item => item.activateAll).flatMap(item => item.worldBookIds),
+    ...(record.activateAllWorldBooks === true || record.activateWorldBooks === true ? extraWorldBookIds : []),
+  ]);
+  const worldBookActivationContext = cleanUnboundedText(record.worldBookActivationContext ?? record.worldContext)
+    || activeWorlds.map(item => item.context).filter(Boolean).join("\n");
   const completion = await generateGroupRawCompletion(session, history, {
     appTags,
     promptProfile: profile ?? undefined,
     apiConfigId: cleanText(record.apiConfigId ?? record.configId, 160) || undefined,
     appId: `custom_app:${app.id}`,
+    rawBindingAppId: `custom_app:${app.id}`,
+    extraWorldBookIds,
+    forceActivatedWorldBookIds,
+    worldBookActivationContext,
   });
   const text = cleanUnboundedText(completion.text);
   const serializedMessages = text

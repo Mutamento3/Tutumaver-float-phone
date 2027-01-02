@@ -238,7 +238,7 @@ html, body { min-height: 100%; }
 
   function request(action, payload){
     var requestId = frameId + '_' + (++seq);
-    parent.postMessage({ source:'ai-phone-custom-app-frame', type:'request', frameId:frameId, appId:appId, requestId:requestId, action:action, payload:payload || {} }, '*');
+    parent.postMessage({ source:'ai-phone-custom-app-frame', type:'request', frameId:frameId, appId:appId, requestId:requestId, action:action, payload:payload || {}, userGesture: action === 'ai.generateImage' && !!(navigator.userActivation && navigator.userActivation.isActive) }, '*');
     return new Promise(function(resolve, reject){
       pending[requestId] = { resolve: resolve, reject: reject };
     });
@@ -630,6 +630,8 @@ function ensureCharacterSession(characterId: string) {
 function bridgeActionNeedsChatStorage(action: string): boolean {
   return action === "characters.state.read"
     || action === "characters.state.write"
+    || action === "characters.relations.read"
+    || action === "chat.getCurrentSession"
     || action === "ai.generate"
     || action === "memory.readShortTerm"
     || action === "chat.readHistory"
@@ -645,13 +647,19 @@ function bridgeActionNeedsChatStorage(action: string): boolean {
 }
 
 function bridgeActionNeedsSettingsStorage(action: string): boolean {
-  return action === "ai.generate"
+  return action.startsWith("ai.")
+    || action.startsWith("user.")
+    || action.startsWith("voice.")
     || action.startsWith("world.");
 }
 
 function bridgeActionNeedsKvStorage(action: string): boolean {
   return action.startsWith("db.")
     || action.startsWith("bridge.")
+    || action.startsWith("media.")
+    || action.startsWith("characters.")
+    || action.startsWith("tools.")
+    || action.startsWith("chat.")
     || action.startsWith("notifications.")
     || action.startsWith("tasks.")
     || action.startsWith("wallet.")
@@ -807,6 +815,7 @@ export function CustomAppRunner({
   onBackgroundToolComplete,
 }: CustomAppRunnerProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const imageRequestInFlightRef = useRef(false);
   const subscribedEventsRef = useRef<Set<string>>(new Set());
   const geoWatchIdRef = useRef<number | null>(null);
   const backgroundEventSentRef = useRef(false);
@@ -1051,7 +1060,7 @@ export function CustomAppRunner({
     throw new Error(`应用未声明权限：${permissions.join(" 或 ")}`);
   }, [app]);
 
-  const handleBridgeRequest = useCallback(async (action: string, payload: unknown): Promise<BridgeResult> => {
+  const handleBridgeRequest = useCallback(async (action: string, payload: unknown, userGesture = false): Promise<BridgeResult> => {
     const record = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
     const launchRecord = launchContext && typeof launchContext === "object" ? launchContext : {};
     const backgroundRecord = launchRecord.origin === "custom_app_background" && !record.origin
@@ -1078,8 +1087,9 @@ export function CustomAppRunner({
         events: app.manifest.extensions?.events ?? app.manifest.events ?? [],
         network: app.manifest.network ?? {},
         sdk: {
-          app: ["getManifest", "getCapabilities", "getLaunchContext", "getAssetUrl", "close"],
-          ai: ["generate", "chat", "embed", "classify"],
+          app: ["getManifest", "getCapabilities", "getLaunchContext", "getAssetUrl", "close", "setBackgroundActivity"],
+          db: ["create", "update", "get", "list", "delete"],
+          ai: ["generate", "generateImage", "chat", "embed", "classify"],
           user: ["getProfile", "getPersona", "getPreferences"],
           network: ["fetch"],
           voice: ["readProfiles", "tts", "stt", "record", "stopRecord", "clone", "play", "stopPlayback", "pausePlayback", "resumePlayback"],
@@ -1087,11 +1097,16 @@ export function CustomAppRunner({
           world: ["read", "list", "get", "write", "create", "update", "delete", "activate"],
           media: ["pick", "save", "put", "get", "revoke", "delete"],
           characters: ["list", "get", "readState", "writeState", "readRelations"],
-          chat: ["getCurrentSession", "readHistory", "sendMessage", "sendCard", "updateCard", "writeHistory", "requestReply", "openConversation", "setContactState"],
+          chat: ["getCurrentSession", "readHistory", "sendMessage", "sendCard", "updateCard", "writeHistory", "pushHistory", "requestReply", "openConversation", "setContactState", "block", "unblock", "mute", "unmute"],
           memory: ["readCore", "readLongTerm", "readShortTerm", "search", "add", "addTimeline", "deleteTimeline", "removeTimeline", "suggest"],
           notifications: ["create", "list", "markRead", "markAllRead", "getBadge", "setBadge", "incrementBadge", "clearBadge"],
           tasks: ["schedule", "list", "cancel"],
           wallet: ["get", "pay"],
+          tools: ["handle", "invoke", "list"],
+          events: ["subscribe", "unsubscribe"],
+          ui: ["toast", "showNotification", "showSmsThread", "showCallScreen", "confirm"],
+          room: ["create", "join", "current", "send", "setState", "getState", "players", "kick", "close", "leave", "report"],
+          cloud: ["put", "get", "list", "update", "delete", "takeRandom", "report"],
           geo: ["get", "watch", "clearWatch"],
         },
       };
@@ -1708,7 +1723,20 @@ export function CustomAppRunner({
     }
     if (action === "ai.generateImage") {
       requirePermission("ai.generateImage");
-      return generateCustomAppImage(app, { ...launchRecord, ...record });
+      if (isBackgroundRunner || document.visibilityState === "hidden") throw new Error("后台任务不能自动生图，请打开应用后手动触发。");
+      const imageRecord = { ...launchRecord, ...record };
+      if (!String(imageRecord.prompt ?? imageRecord.description ?? "").trim()) throw new Error("ai.generateImage 需要 prompt。");
+      if (imageRequestInFlightRef.current) throw new Error("当前应用正在生图，请等待本次完成。");
+      // 即时点击由浏览器用户激活校验；异步生成提示词后再调用时由宿主确认，不能靠 APP 传参绕过。
+      if (!userGesture && !window.confirm(`「${app.name}」请求生成一张图片，可能消耗生图 API 额度。是否继续？`)) {
+        throw new Error("已取消生图。");
+      }
+      imageRequestInFlightRef.current = true;
+      try {
+        return await generateCustomAppImage(app, imageRecord, true);
+      } finally {
+        imageRequestInFlightRef.current = false;
+      }
     }
     if (action === "ai.chat") {
       requirePermission("ai.chat");
@@ -1844,7 +1872,7 @@ export function CustomAppRunner({
     }
 
     throw new Error(`未知 AiPhone 动作：${action}`);
-  }, [app, backgroundEvent, backgroundTool, declaredEvents, declaredToolKeys, getFrameAudioChannel, launchContext, onClose, onNotice, onBackgroundActivityChange, postBackgroundEventIfReady, postBackgroundToolIfReady, postHostEvent, requireAnyPermission, requirePermission]);
+  }, [app, backgroundEvent, backgroundTool, isBackgroundRunner, declaredEvents, declaredToolKeys, getFrameAudioChannel, launchContext, onClose, onNotice, onBackgroundActivityChange, postBackgroundEventIfReady, postBackgroundToolIfReady, postHostEvent, requireAnyPermission, requirePermission]);
 
   useEffect(() => {
     if (isBackgroundRunner) return undefined;
@@ -1906,7 +1934,7 @@ export function CustomAppRunner({
 
   useLayoutEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) return;
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
       const data = event.data;
       if (!data || typeof data !== "object") return;
       const record = data as Record<string, unknown>;
@@ -1948,7 +1976,8 @@ export function CustomAppRunner({
       const requestId = String(record.requestId ?? "");
       const action = String(record.action ?? "");
       if (!requestId || !action) return;
-      void Promise.resolve(handleBridgeRequest(action, record.payload))
+      const userGesture = action === "ai.generateImage" && record.userGesture === true && navigator.userActivation?.isActive === true;
+      void Promise.resolve(handleBridgeRequest(action, record.payload, userGesture))
         .then(result => postResponse(requestId, true, result))
         .catch(err => postResponse(requestId, false, undefined, err instanceof Error ? err.message : String(err)));
     };

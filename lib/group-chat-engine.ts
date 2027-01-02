@@ -298,6 +298,9 @@ export type GroupChatPromptBuildOptions = {
     attachedImages?: string[];
     onImagesPrepared?: (count:number) => void;
     rawBindingAppId?: string;
+    extraWorldBookIds?: string[];
+    forceActivatedWorldBookIds?: string[];
+    worldBookActivationContext?: string;
     excludeRecentEntryIds?: string[];
     rawInstruction?: string;
 };
@@ -359,7 +362,7 @@ async function buildGroupChatPromptMessages(
         const charSlot = resolveBinding(bindings, charId, bindingApp);
         const worldBooks = promptProfile?.enableWorldBooks === false
             ? []
-            : (charSlot.worldBookIds || []).map(id => allWorldBooks.find(w => w.id === id)).filter(Boolean) as typeof allWorldBooks;
+            : [...new Set([...(charSlot.worldBookIds || []), ...(options?.extraWorldBookIds || [])])].map(id => allWorldBooks.find(w => w.id === id)).filter(Boolean) as typeof allWorldBooks;
         const { wbActivationContext } = prepareShortTermContext(charId, "group_chat", {
             userName,
             excludeGroupSessionId: isOfflineMode ? undefined : session.id,
@@ -509,7 +512,8 @@ async function buildGroupChatPromptMessages(
         userName,
         groupName: session.groupName,
         memberNames: memberNames.join("、"),
-        worldBookActivationContext: [withOnlineInputActivation(wbActivationContext, publicHistory, protectedOnlineInputIds), ...history.filter(message => message.mediaData?.callAudienceIds).slice(-10).map(message => message.content)].filter(Boolean).join("\n"),
+        worldBookActivationContext: [options?.worldBookActivationContext, withOnlineInputActivation(wbActivationContext, publicHistory, protectedOnlineInputIds), ...history.filter(message => message.mediaData?.callAudienceIds).slice(-10).map(message => message.content)].filter(Boolean).join("\n"),
+        forceActivatedWorldBookIds: promptProfile?.enableWorldBooks === false ? [] : options?.forceActivatedWorldBookIds,
         unifiedRecentItems,
         customStickerNames: allStickerNames,
         customStickerExample: firstExample,
@@ -1223,6 +1227,9 @@ export async function generateGroupRawCompletion(
             promptProfile: options?.promptProfile,
             apiConfigId: options?.apiConfigId,
             rawBindingAppId:options?.rawBindingAppId,
+            extraWorldBookIds: options?.extraWorldBookIds,
+            forceActivatedWorldBookIds: options?.forceActivatedWorldBookIds,
+            worldBookActivationContext: options?.worldBookActivationContext,
             excludeRecentEntryIds:options?.excludeRecentEntryIds,
         },
     );
